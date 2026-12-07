@@ -1,4 +1,4 @@
-import { ARROW_SPRING, EASING, GEOMETRY as G, NAV_STATES, UI_TIMING } from '../config/navigation'
+import { ARROW_SPRING, EASING, GEOMETRY as G, MOTION, NAV_STATES, UI_TIMING } from '../config/navigation'
 import { arrowGeometry, depthToY, RoadCamera } from './geometry'
 import { clamp, cubicBezier, lerp, Spring } from './easing'
 import { Timeline } from './timeline'
@@ -47,6 +47,13 @@ export class NavEngine {
   private seekBlend: { road: number; aspect: number; start: number } | null = null
 
   private camera = new RoadCamera()
+  /** Distance travelled (ground units) and the clock of the ambient motion. */
+  private travel = 0
+  private motion = 0
+  private heading = new Spring(0, MOTION.marker.spring.stiffness, MOTION.marker.spring.dampingRatio)
+  /** Camera position the blurred (rarely rebuilt) layers were last drawn with. */
+  private built = { camX: 0, poolX: 0, poolY: 0 }
+  private dynamicKey = ''
   private size = { S: 452, u: 1 }
   private shown = { turn: NaN, width: NaN, u: NaN, theta: NaN, aspect: NaN }
   private textIdx = { distance: 0, street: 0 }
@@ -72,6 +79,15 @@ export class NavEngine {
     this.invalidate()
     return () => {
       this.gradients.delete(el)
+    }
+  }
+  private blurs = new Map<Element, number>()
+  bindBlur = (units: number) => (el: SVGFEGaussianBlurElement | null) => {
+    if (!el) return
+    this.blurs.set(el, units)
+    el.setAttribute('stdDeviation', (units * this.size.u).toFixed(2))
+    return () => {
+      this.blurs.delete(el)
     }
   }
   bindText = (line: TextLine) => (el: HTMLElement | null) => {
@@ -152,6 +168,7 @@ export class NavEngine {
     const S = Math.max(200, Math.min(G.base, (vw - 40) / LANDSCAPE, vh - 190))
     this.size = { S, u: S / G.base }
     document.documentElement.style.setProperty('--u', `${this.size.u}px`)
+    for (const [el, units] of this.blurs) el.setAttribute('stdDeviation', (units * this.size.u).toFixed(2))
     this.invalidate()
   }
 
@@ -236,7 +253,13 @@ export class NavEngine {
   // ── frame ────────────────────────────────────────────────────────────────
   private tick(dt: number) {
     this.clock += dt
-    if (this.playing) this.time += dt
+    if (this.playing) {
+      this.time += dt
+      if (!this.reducedMotion) {
+        this.motion += dt
+        this.travel += MOTION.speed * dt
+      }
+    }
     const sample = this.timeline.sample(this.time)
 
     // Continuous values (with a short blend after seeks so nothing jumps).
@@ -268,10 +291,10 @@ export class NavEngine {
       for (const fn of this.textListeners) fn(this.textIdx)
     }
     this.pushStatus()
-    this.render(turn, aspect)
+    this.render(turn, aspect, dt)
   }
 
-  private render(turn: number, aspect: number) {
+  private render(turn: number, aspect: number, dt: number) {
     const { S, u } = this.size
     const W = S * aspect
     const shown = this.shown
@@ -285,11 +308,25 @@ export class NavEngine {
       }
     }
 
-    // Road geometry: rebuilt only when curvature or size changes.
-    if (sizeChanged || !(Math.abs(turn - shown.turn) <= 1e-4)) {
-      this.camera.update({ width: W, height: S, u, turn })
-      this.drawRoad(u)
+    // Camera: a barely perceptible lateral sway plus a drift towards the turn.
+    const TAU = Math.PI * 2
+    const cam = MOTION.camera
+    const camX = (this.reducedMotion ? 0 : cam.sway * Math.sin((TAU * this.motion) / cam.swayPeriod)) + cam.turnDrift * turn
+    this.camera.update({ width: W, height: S, u, turn, camX })
+
+    // Blurred layers are expensive to re-rasterise, so they are rebuilt only
+    // when the road shape or size changes; camera sway moves them as a
+    // compositor-only translate instead.
+    const turnChanged = !(Math.abs(turn - shown.turn) <= 1e-4)
+    if (sizeChanged || turnChanged) this.drawBlurredLayers(u, camX)
+
+    // Sharp, moving layers are rebuilt whenever anything moved.
+    const key = `${W.toFixed(2)}|${u}|${turn.toFixed(5)}|${camX.toFixed(5)}|${this.travel.toFixed(4)}|${this.motion.toFixed(3)}`
+    if (key !== this.dynamicKey) {
+      this.dynamicKey = key
+      this.drawDynamicLayers(u, camX)
     }
+    this.placeMarker(u, dt)
 
     // Arrow morph.
     const theta = (this.arrow.x * Math.PI) / 2
@@ -328,21 +365,17 @@ export class NavEngine {
     shown.aspect = aspect
   }
 
-  private drawRoad(u: number) {
+  /** Soft layers (blurred via CSS): glow, spill, diffuse rays, light pool. */
+  private drawBlurredLayers(u: number, camX: number) {
     const cam = this.camera
     const set = (name: string, d: string) => this.els.get(name)?.setAttribute('d', d)
-
-    set('lanes', G.lanes.map((a) => cam.ribbon(a, G.laneWidth, 228, G.dNear, 28)).join(''))
     set('routeSpill', cam.ribbon(G.routeX, G.spillWidth, G.dFar, G.dRouteEnd + 40))
     set('routeGlow', cam.ribbon(G.routeX, G.glowWidth, G.dFar, G.dRouteEnd + 10))
-    const core = cam.ribbon(G.routeX, G.routeWidth, G.dFar, G.dRouteEnd)
-    set('routeCore', core)
-    set('routeShimmer', core)
-    set('routeTail', cam.ribbon(G.routeX, G.tailWidth, G.dTailStart, G.dNear, 6))
-    set(
-      'routeTailEdges',
-      cam.line(G.routeX - G.tailWidth / 2, G.dTailStart, G.dNear) + cam.line(G.routeX + G.tailWidth / 2, G.dTailStart, G.dNear),
-    )
+    set('raysDiffuse', MOTION.rays.map(([a, w]) => cam.ribbon(a, w, 175, G.dNear, 24)).join(''))
+    const dPool = G.marker.baseY - G.horizonY - 16
+    set('markerPool', cam.groundEllipse(G.focal / dPool, G.routeX, 0.22, 0.12))
+    const [px, py] = cam.routePoint(G.marker.baseY - G.horizonY)
+    this.built = { camX, poolX: px, poolY: py }
 
     // Depth-keyed gradients share one mapping: y1 = dFar, y2 = dNear.
     const y1 = depthToY(G.dFar, u).toFixed(2)
@@ -351,12 +384,96 @@ export class NavEngine {
       g.setAttribute('y1', y1)
       g.setAttribute('y2', y2)
     }
+  }
 
-    // Marker rides on the route centre (curvature starts ahead of it).
+  /** Crisp layers rebuilt every moving frame: lanes, glints, route, pulses, tail. */
+  private drawDynamicLayers(u: number, camX: number) {
+    const cam = this.camera
+    const set = (name: string, d: string) => this.els.get(name)?.setAttribute('d', d)
+    const M = MOTION
+
+    set('lanes', G.lanes.map((a) => cam.ribbon(a, G.laneWidth, 228, G.dNear, 28)).join(''))
+    const gl = M.glints
+    set(
+      'laneGlints',
+      gl.lanes.map((a, i) => cam.segments(a, G.laneWidth, gl.period, gl.length, this.travel + i * 0.29, gl.zMin, gl.zMax)).join(''),
+    )
+    set('raysSharp', M.highlights.map((a) => cam.ribbon(a, M.highlightWidth, 250, G.dNear, 24)).join(''))
+
+    set('routeCore', cam.ribbon(G.routeX, G.routeWidth, G.dFar, G.dRouteEnd))
+    set('routeHighlight', cam.ribbon(G.routeX, 0.026, 205, G.dRouteEnd, 28))
+    const pu = M.pulses
+    set('routeShimmer', cam.segments(G.routeX, pu.width, pu.period, pu.length, this.travel, pu.zMin, pu.zMax, 6))
+    set('routeTail', cam.ribbon(G.routeX, G.tailWidth, G.dTailStart, G.dNear, 6))
+    set(
+      'routeTailEdges',
+      cam.line(G.routeX - G.tailWidth / 2, G.dTailStart, G.dNear) + cam.line(G.routeX + G.tailWidth / 2, G.dTailStart, G.dNear),
+    )
+
+    // Parallax for the blurred layers: shift them by how far the camera moved
+    // since they were drawn, scaled by each layer's typical depth.
+    const dc = this.built.camX - camX
+    const shift = (name: string, depth: number) => {
+      const el = this.els.get(name) as HTMLElement | undefined
+      // Quarter-pixel steps: invisible on soft layers, and fewer layer updates.
+      const css = `translate3d(${(Math.round(dc * depth * u * 4) / 4).toFixed(2)}px,0,0)`
+      if (el && el.style.transform !== css) el.style.transform = css
+    }
+    shift('layerSpill', 360)
+    shift('layerGlow', 330)
+    shift('layerRays', 400)
+
+    const haze = this.els.get('haze') as HTMLElement | undefined
+    if (haze) haze.style.transform = `translate3d(${(cam.vanishX - camX * 160 * u).toFixed(2)}px,0,0)`
+  }
+
+  /**
+   * The marker is the vehicle: it rides on the route at its ground position,
+   * floats a few units above the road, surges gently forward and back (its
+   * size follows the perspective), and turns towards the curve ahead.
+   */
+  private placeMarker(u: number, dt: number) {
     const marker = this.els.get('marker') as HTMLElement | undefined
-    if (marker) {
-      const [mx] = cam.routePoint(G.marker.baseY - G.horizonY)
-      marker.style.transform = `translate3d(${(mx - (G.marker.width / 2) * u).toFixed(2)}px, ${(G.marker.tipY * u).toFixed(2)}px, 0)`
+    if (!marker) return
+    const M = MOTION.marker
+    const TAU = Math.PI * 2
+    const still = this.reducedMotion
+    const d0 = G.marker.baseY - G.horizonY
+    const surge = still ? 0 : M.surge * Math.sin((TAU * this.motion) / M.surgePeriod + 0.8)
+    const d = d0 * (1 + surge)
+    const [bx, by] = this.camera.routePoint(d)
+    const liftNorm = still ? 0 : 0.5 - 0.5 * Math.cos((TAU * this.motion) / M.liftPeriod)
+    const lift = M.lift * liftNorm * u
+    const scale = d / d0
+
+    // Orientation from the route a little way ahead.
+    const [ax, ay] = this.camera.routePoint(M.lookAheadD)
+    const raw = (Math.atan2(ax - bx, by - ay) * 180) / Math.PI
+    this.heading.target = clamp(raw * M.headingFactor, -M.maxHeading, M.maxHeading)
+    if (this.playing || this.arrowFree || !Number.isFinite(this.shown.width)) this.heading.step(dt)
+    const h = this.heading.x
+
+    const w = G.marker.width * u
+    const hgt = G.marker.height * u
+    marker.style.transform =
+      `translate3d(${(bx - w / 2).toFixed(2)}px,${(by - hgt - lift).toFixed(2)}px,0) ` +
+      `perspective(${(600 * u).toFixed(0)}px) rotateY(${(h * M.yaw).toFixed(3)}deg) rotate(${h.toFixed(3)}deg) scale(${scale.toFixed(4)})`
+
+    // Light pool on the road under the marker: follows it, brightest when the
+    // marker sits lowest, so it always reads as touching the road.
+    const pool = this.els.get('layerPool') as HTMLElement | undefined
+    if (pool) {
+      pool.style.transform = `translate3d(${(bx - this.built.poolX).toFixed(2)}px,${(by - this.built.poolY).toFixed(2)}px,0)`
+      pool.style.opacity = (0.22 - 0.07 * liftNorm).toFixed(3)
+    }
+
+    // Each route pulse arriving under the marker briefly lifts its halo.
+    const halo = this.els.get('markerHalo') as HTMLElement | undefined
+    if (halo) {
+      const pu = MOTION.pulses
+      const phase = ((((this.travel - 1.32) % pu.period) + pu.period) % pu.period) / pu.period
+      const bump = still ? 0 : Math.exp(-((phase - 0.5) ** 2) / 0.012)
+      halo.style.opacity = (0.3 + 0.12 * bump).toFixed(3)
     }
   }
 }

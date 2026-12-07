@@ -102,6 +102,47 @@ export const EASING = {
 /** Damped spring for the direction arrow morph. */
 export const ARROW_SPRING = { stiffness: 150, dampingRatio: 0.84 }
 
+/**
+ * Continuous "living" motion. Everything here runs on the demo clock, so it
+ * freezes on pause and is switched off under prefers-reduced-motion.
+ */
+export const MOTION = {
+  /** Forward travel speed, in ground depth units per second. */
+  speed: 0.5,
+  /** Light glints that ride along the lane lines towards the viewer. */
+  glints: { lanes: [-0.6, -0.26, 0.26, 0.6], period: 0.78, length: 0.2, zMin: 0.85, zMax: 2.3 },
+  /** Light pulses travelling down the orange route into the marker. */
+  pulses: { width: 0.1, period: 1.15, length: 0.24, zMin: 1.12, zMax: 2.7 },
+  /** Camera: tiny lateral sway (ground units) + drift towards the turn side. */
+  camera: { sway: 0.012, swayPeriod: 9.5, turnDrift: 0.018 },
+  /** Marker float (px in reference units) and forward/back surge (fraction of depth). */
+  marker: {
+    lift: 2.6,
+    liftPeriod: 3.1,
+    surge: 0.014,
+    surgePeriod: 5.3,
+    /** Look-ahead depth used to orient the marker towards the curve. */
+    lookAheadD: 245,
+    headingFactor: 0.45,
+    maxHeading: 10,
+    /** Fraction of the heading applied as 3D yaw (rotateY). */
+    yaw: 0.9,
+    spring: { stiffness: 26, dampingRatio: 1 },
+  },
+  /** Diffuse reflective rays on the ground (lateral offset, width). */
+  rays: [
+    [-1.3, 0.5],
+    [-0.8, 0.26],
+    [-0.43, 0.2],
+    [0.43, 0.2],
+    [0.8, 0.26],
+    [1.3, 0.5],
+  ] as const,
+  /** Narrow silver highlights hugging selected lane edges. */
+  highlights: [-0.63, -0.288, 0.288, 0.63],
+  highlightWidth: 0.009,
+}
+
 /** Manual aspect switch and seek blend durations. */
 export const UI_TIMING = { manualAspect: 1.0, seekBlend: 0.7 }
 

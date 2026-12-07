@@ -4,6 +4,7 @@
   top: 0;
   width: calc(var(--u) * 105);
   height: calc(var(--u) * 78);
+  transform-origin: 50% 100%;
   will-change: transform;
 }
 
@@ -16,11 +17,10 @@
 }
 
 .haloWide {
-  filter: blur(calc(var(--u) * 14));
   opacity: 0.3;
+  will-change: opacity;
 }
 
 .haloTight {
-  filter: blur(calc(var(--u) * 3));
   opacity: 0.75;
 }

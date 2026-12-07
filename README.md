@@ -93,12 +93,30 @@ src/
 - **Rendering.** React renders only when an instruction changes. Everything
   continuous is written directly by the engine, which skips work when a value
   hasn't changed.
-- **Reduced motion.** With `prefers-reduced-motion`, the blur, breathing and
-  shimmer are turned off, and text changes become plain fades.
+- **Continuous travel.** An odometer advances every frame. World-space light
+  glints ride along the lane lines and warm pulses run down the route into the
+  marker, so they grow and speed up as they approach, like real road
+  markings. A barely perceptible lateral camera sway, plus a drift toward the
+  turn, gives true parallax: near ground shifts more than far ground.
+- **Marker as the vehicle.** The marker sits on the route at its ground
+  position. It floats a few units above the road, surges gently forward and
+  back (its scale follows the perspective), and turns toward the curve ahead
+  with a soft spring and a slight 3D yaw. A warm light pool on the road beneath
+  it keeps it anchored, and the pool brightens as the marker settles lower.
+- **Reflective environment.** Soft grey rays lie on the ground in the same
+  perspective as the road and bend with it. Narrow silver highlights hug the
+  lane edges, and a slow haze drifts around the vanishing point. All of it is
+  neutral grey and kept well below the route's glow.
+- **Performance.** Blurred layers use SVG filters, so they're rasterised once
+  and then only moved or faded by the compositor. Only the crisp layers are
+  redrawn each frame.
+- **Reduced motion.** With `prefers-reduced-motion`, travel, float, sway,
+  breathing and the text blur are turned off, and text changes become plain fades.
 
 ### Tuning
 
 Everything lives in `src/config/navigation.ts`: the state content
 (`NAV_STATES`), hold durations (`DEMO.holds`), per-transition choreography
-(`DEMO.transitions`), easing curves, the arrow spring, and all geometry
-measured from the reference.
+(`DEMO.transitions`), easing curves, the arrow spring, the ambient motion
+(`MOTION`: speed, glints, pulses, camera sway, marker float and heading, rays),
+and all geometry measured from the reference.

@@ -9,11 +9,17 @@ export function NavigationMarker() {
   const engine = useEngine()
   return (
     <div className={styles.marker} ref={engine.bind('marker')}>
-      <svg className={`${styles.shape} ${styles.haloWide}`} viewBox={VIEWBOX}>
-        <path d={MARKER_PATH} fill="#ff9d42" />
+      <svg className={`${styles.shape} ${styles.haloWide}`} viewBox={VIEWBOX} ref={engine.bind('markerHalo')}>
+        <filter id="blur-halo-wide" filterUnits="userSpaceOnUse" x="-60" y="-60" width="225" height="200">
+          <feGaussianBlur stdDeviation="14" />
+        </filter>
+        <path d={MARKER_PATH} fill="#ff9d42" filter="url(#blur-halo-wide)" />
       </svg>
       <svg className={`${styles.shape} ${styles.haloTight}`} viewBox={VIEWBOX}>
-        <path d={MARKER_PATH} fill="#ffe0b0" />
+        <filter id="blur-halo-tight" filterUnits="userSpaceOnUse" x="-30" y="-30" width="165" height="140">
+          <feGaussianBlur stdDeviation="3" />
+        </filter>
+        <path d={MARKER_PATH} fill="#ffe0b0" filter="url(#blur-halo-tight)" />
       </svg>
       <svg className={styles.shape} viewBox={VIEWBOX}>
         <defs>

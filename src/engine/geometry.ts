@@ -10,6 +10,8 @@ export interface RoadFrame {
   u: number
   /** -1 … 1, signed amount of bend (right positive). */
   turn: number
+  /** Lateral camera position in ground units (subtle sway → real parallax). */
+  camX?: number
 }
 
 /**
@@ -24,17 +26,25 @@ export class RoadCamera {
   private vx = 0
   private u = 1
   private c = 0
+  private camX = 0
   private zs = G.focal / G.curveStartD
 
   update(frame: RoadFrame) {
     this.u = frame.u
     this.vx = frame.width / 2 + G.vanishX * frame.u
     this.c = frame.turn * G.curveStrength
+    this.camX = frame.camX ?? 0
+  }
+
+  /** Vanishing-point x in px (for haze placement). */
+  get vanishX() {
+    return this.vx
   }
 
   private project(X: number, Z: number): Pt {
     const d = G.focal / Z
-    return [this.vx + X * d * this.u, (G.horizonY + d) * this.u]
+    // Lateral camera offset moves near ground more than far ground: parallax.
+    return [this.vx + (X - this.camX) * d * this.u, (G.horizonY + d) * this.u]
   }
 
   /** Point on the parallel curve at lateral offset `a`, at centre-line depth Z. */
@@ -71,6 +81,34 @@ export class RoadCamera {
       pts.push(`${f1(p[0])} ${f1(p[1])}`)
     }
     return `M${pts.join('L')}`
+  }
+
+  /**
+   * Repeating world-space segments along lateral offset `a` (lane glints,
+   * route pulses). `travel` scrolls them towards the camera, so they grow
+   * and speed up as they approach, exactly like real road markings.
+   */
+  segments(a: number, w: number, period: number, length: number, travel: number, zMin: number, zMax: number, samples = 4): string {
+    let out = ''
+    const phase = (((-travel % period) + period) % period)
+    for (let z = zMin - period + phase; z < zMax; z += period) {
+      const z1 = Math.max(z, zMin)
+      const z2 = Math.min(z + length, zMax)
+      if (z2 - z1 < 0.01) continue
+      out += this.ribbon(a, w, G.focal / z2, G.focal / z1, samples)
+    }
+    return out
+  }
+
+  /** A circle on the ground plane (radii rx, rz in ground units), seen in perspective. */
+  groundEllipse(Z0: number, a: number, rx: number, rz: number, n = 28): string {
+    const pts: string[] = []
+    for (let i = 0; i < n; i++) {
+      const t = (i / n) * Math.PI * 2
+      const p = this.offsetPoint(Z0 + Math.sin(t) * rz, a + Math.cos(t) * rx)
+      pts.push(`${f1(p[0])} ${f1(p[1])}`)
+    }
+    return `M${pts.join('L')}Z`
   }
 
   /** Screen position of the route centre at screen depth d. */
