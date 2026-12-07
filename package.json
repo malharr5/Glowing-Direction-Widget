@@ -1,8 +1,28 @@
 {
-  "name": "apple-nav-widget",
+  "name": "navigation-widget",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "Apple-inspired animated 3D turn-by-turn navigation widget built with React, TypeScript and SVG.",
+  "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/malharr5/navigation-widget.git"
+  },
+  "homepage": "https://malharr5.github.io/navigation-widget/",
+  "keywords": [
+    "navigation",
+    "widget",
+    "animation",
+    "svg",
+    "react",
+    "typescript",
+    "ios",
+    "3d"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",

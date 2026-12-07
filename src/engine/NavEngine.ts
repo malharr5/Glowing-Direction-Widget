@@ -200,6 +200,13 @@ export class NavEngine {
     if (pause) this.playing = false
     this.pushStatus()
   }
+  /** Debug/testing: advance the simulation by dt seconds (for frame-exact captures). */
+  advance(dt: number) {
+    const was = this.playing
+    this.playing = true
+    this.tick(dt)
+    this.playing = was
+  }
   get position() {
     return this.s
   }
