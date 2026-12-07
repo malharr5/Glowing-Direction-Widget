@@ -1,0 +1,13 @@
+.card {
+  position: relative;
+  flex: none;
+  width: calc(var(--u) * 452);
+  height: calc(var(--u) * 452);
+  border-radius: calc(var(--u) * 55);
+  overflow: hidden;
+  background: linear-gradient(180deg, #0d0d0d 0%, #151515 30%, #1f1f1f 62%, #262626 100%);
+  contain: layout paint;
+  isolation: isolate;
+  /* Clip children (including blurred layers) cleanly to the rounded corner. */
+  transform: translateZ(0);
+}

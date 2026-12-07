@@ -1,0 +1,81 @@
+.line {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+}
+
+.slot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  transform-origin: 0 75%;
+  will-change: transform;
+}
+
+.value {
+  display: inline-block;
+}
+
+.idle {
+  filter: none;
+}
+
+.out {
+  animation: blur-out var(--text-out, 0.5s) cubic-bezier(0.4, 0, 0.6, 1) both;
+  will-change: filter, opacity;
+}
+
+.in {
+  animation: blur-in var(--text-in, 0.78s) cubic-bezier(0.22, 0.8, 0.28, 1) var(--text-in-delay, 0.14s) both;
+  will-change: filter, opacity;
+}
+
+@keyframes blur-out {
+  from {
+    filter: blur(0);
+    opacity: 1;
+    scale: 1;
+  }
+  to {
+    filter: blur(calc(var(--u) * 9));
+    opacity: 0;
+    scale: 0.97;
+  }
+}
+
+@keyframes blur-in {
+  from {
+    filter: blur(calc(var(--u) * 11));
+    opacity: 0;
+    scale: 1.03;
+  }
+  45% {
+    opacity: 0.9;
+  }
+  to {
+    filter: blur(0);
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes blur-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes blur-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+}

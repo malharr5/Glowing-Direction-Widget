@@ -1,0 +1,26 @@
+.marker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: calc(var(--u) * 105);
+  height: calc(var(--u) * 78);
+  will-change: transform;
+}
+
+.shape {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.haloWide {
+  filter: blur(calc(var(--u) * 14));
+  opacity: 0.3;
+}
+
+.haloTight {
+  filter: blur(calc(var(--u) * 3));
+  opacity: 0.75;
+}

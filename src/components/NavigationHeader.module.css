@@ -1,0 +1,36 @@
+.header {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Baselines are placed at the reference positions (85 / 127 units). With
+   line-height 1, the alphabetic baseline sits ≈ 0.85em below the line top
+   for SF Pro, Helvetica and most system UI fonts. */
+.distance {
+  top: calc(var(--u) * (85 - 47 * 0.85));
+  font-size: calc(var(--u) * 47);
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.012em;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+.street {
+  top: calc(var(--u) * (127 - 34 * 0.85));
+  font-size: calc(var(--u) * 34);
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: -0.006em;
+  color: #414141;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
