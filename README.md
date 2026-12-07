@@ -6,7 +6,7 @@ TypeScript, SVG and CSS. It's sized as an iOS Home Screen large widget
 it approaches and takes a right turn, continues straight, then takes a left
 turn, and the instruction panel updates along the way.
 
-**[Live demo](https://malharr5.github.io/navigation-widget/)**
+**[Live demo](https://malharr5.github.io/Glowing-Direction-Widget/)**
 
 <p align="center">
   <img src="docs/preview.gif" alt="Animated preview: the marker drives along a glowing orange route, turns right at a junction, continues straight, then turns left" width="320">
@@ -50,8 +50,8 @@ turn, and the instruction panel updates along the way.
 Requires Node.js 20 or newer (`.nvmrc` pins 22).
 
 ```bash
-git clone https://github.com/malharr5/navigation-widget.git
-cd navigation-widget
+git clone https://github.com/malharr5/Glowing-Direction-Widget.git
+cd Glowing-Direction-Widget
 npm ci
 npm run dev        # http://localhost:5173
 ```

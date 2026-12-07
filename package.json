@@ -1,5 +1,5 @@
 {
-  "name": "navigation-widget",
+  "name": "glowing-direction-widget",
   "private": true,
   "version": "1.0.0",
   "description": "Apple-inspired animated 3D turn-by-turn navigation widget built with React, TypeScript and SVG.",
@@ -7,9 +7,9 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "https://github.com/malharr5/navigation-widget.git"
+    "url": "https://github.com/malharr5/Glowing-Direction-Widget.git"
   },
-  "homepage": "https://malharr5.github.io/navigation-widget/",
+  "homepage": "https://malharr5.github.io/Glowing-Direction-Widget/",
   "keywords": [
     "navigation",
     "widget",

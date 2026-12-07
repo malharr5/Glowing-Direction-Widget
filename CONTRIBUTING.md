@@ -6,8 +6,8 @@ and pull requests are all welcome.
 ## Getting started
 
 ```bash
-git clone https://github.com/malharr5/navigation-widget.git
-cd navigation-widget
+git clone https://github.com/malharr5/Glowing-Direction-Widget.git
+cd Glowing-Direction-Widget
 npm ci
 npm run dev
 ```
