@@ -9,7 +9,6 @@ export function DemoControls() {
   const [status, setStatus] = useState<EngineStatus | null>(null)
   useEffect(() => engine.onStatus(setStatus), [engine])
   if (!status) return null
-  const square = status.aspectTarget < 1.15
 
   return (
     <div className={styles.controls}>
@@ -31,15 +30,6 @@ export function DemoControls() {
           <path d="M3.4 2.4v2.9h2.9" />
         </svg>
       </button>
-      <div className={styles.segmented} role="radiogroup" aria-label="Aspect ratio">
-        <span className={styles.thumb} data-right={!square} />
-        <button role="radio" aria-checked={square} className={styles.segment} data-active={square} onClick={() => engine.setAspect(1)}>
-          1:1
-        </button>
-        <button role="radio" aria-checked={!square} className={styles.segment} data-active={!square} onClick={() => engine.setAspect(4 / 3)}>
-          4:3
-        </button>
-      </div>
     </div>
   )
 }

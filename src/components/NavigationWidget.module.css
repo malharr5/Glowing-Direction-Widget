@@ -1,13 +1,27 @@
+/* iOS large widget: 364 × 382 pt. Width 452 reference units → height 474.4. */
 .card {
   position: relative;
   flex: none;
   width: calc(var(--u) * 452);
-  height: calc(var(--u) * 452);
-  border-radius: calc(var(--u) * 55);
+  height: calc(var(--u) * 474.4);
+  /* ≈ 22 pt corner radius of iOS widgets, scaled to this size. */
+  border-radius: calc(var(--u) * 27.3);
   overflow: hidden;
   background: linear-gradient(180deg, #0d0d0d 0%, #151515 30%, #1f1f1f 62%, #262626 100%);
   contain: layout paint;
   isolation: isolate;
-  /* Clip children (including blurred layers) cleanly to the rounded corner. */
   transform: translateZ(0);
+}
+
+@supports (corner-shape: squircle) {
+  /* Continuous (squircle) corners where the browser supports them. */
+  .card {
+    corner-shape: superellipse(1.6);
+    border-radius: calc(var(--u) * 34);
+  }
+}
+
+.road {
+  position: absolute;
+  inset: 0;
 }

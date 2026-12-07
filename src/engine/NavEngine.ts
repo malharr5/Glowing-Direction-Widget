@@ -1,87 +1,89 @@
-import { ARROW_SPRING, EASING, GEOMETRY as G, MOTION, NAV_STATES, UI_TIMING } from '../config/navigation'
-import { arrowGeometry, depthToY, RoadCamera } from './geometry'
-import { clamp, cubicBezier, lerp, Spring } from './easing'
-import { Timeline } from './timeline'
+import { ARROW_SPRING, CITY, DRIVE, GEOMETRY as G, MOTION, NAV_STATES, WIDGET } from '../config/navigation'
+import { clamp, Spring } from './easing'
+import { arrowGeometry, Camera, depthToY } from './geometry'
+import { buildCellBlocks, Route, type Vec } from './route'
 
-export type TextLine = 'distance' | 'street'
+export type TextLine = 'distance' | 'street' | 'direction'
 
 export interface EngineStatus {
   playing: boolean
-  /** Aspect the card is heading to (1 or 4/3). */
-  aspectTarget: number
-  manualAspect: boolean
   stateIndex: number
+}
+
+export interface TextState {
+  distance: number
+  street: number
+  direction: number
 }
 
 type Listener<T> = (v: T) => void
 
-const blendEase = cubicBezier(EASING.blend)
-const aspectEase = cubicBezier(EASING.aspect)
-const LANDSCAPE = 4 / 3
-
-interface Tween {
-  from: number
-  to: number
-  start: number
-  duration: number
+const TAU = Math.PI * 2
+const smoothstep = (x: number) => {
+  const t = clamp(x)
+  return t * t * (3 - 2 * t)
 }
 
 /**
  * Single requestAnimationFrame loop that owns every continuous value.
- * It writes straight to DOM/SVG attributes; React only re-renders when the
- * instruction text changes (3 times per loop) or a control state flips.
+ *
+ * The vehicle drives a real route through a street grid (see route.ts) and a
+ * chase camera follows it, so the kerbs, side streets, glow and route all turn
+ * together at junctions. The engine writes SVG/DOM attributes directly; React
+ * only re-renders when the instruction text changes.
  */
 export class NavEngine {
-  readonly timeline = new Timeline()
+  private route = new Route()
+  private blocks = buildCellBlocks()
+  private camera = new Camera()
+
+  /** Route position of the vehicle (ground units). */
+  private s = DRIVE.start
   private time = 0
-  private clock = 0
+  private motion = 0
   private playing = true
   private raf = 0
   private last = 0
-
   private reducedMotion = false
+
   private arrow = new Spring(NAV_STATES[0].turn, ARROW_SPRING.stiffness, ARROW_SPRING.dampingRatio)
-  private arrowFree = false
-
-  private manualAspect: Tween | null = null
-  private seekBlend: { road: number; aspect: number; start: number } | null = null
-
-  private camera = new RoadCamera()
-  /** Distance travelled (ground units) and the clock of the ambient motion. */
-  private travel = 0
-  private motion = 0
   private heading = new Spring(0, MOTION.marker.spring.stiffness, MOTION.marker.spring.dampingRatio)
-  /** Camera position the blurred (rarely rebuilt) layers were last drawn with. */
-  private built = { camX: 0, poolX: 0, poolY: 0 }
-  private dynamicKey = ''
-  private size = { S: 452, u: 1 }
-  private shown = { turn: NaN, width: NaN, u: NaN, theta: NaN, aspect: NaN }
-  private textIdx = { distance: 0, street: 0 }
+  private yawRate = 0
+  private lastCamHeading = NaN
+
+  private state = 0
+  private pending: { index: number; at: number; done: Set<keyof typeof DRIVE.stagger> } | null = null
+  private textIdx: TextState = { distance: 0, street: 0, direction: 0 }
+  private arrowIdx = 0
+
+  private size = { W: WIDGET.maxWidth, H: WIDGET.height, u: 1 }
+  private sizeDirty = true
+  private lastBlurred = { glow: '', spill: '' }
 
   private els = new Map<string, Element>()
   private gradients = new Set<SVGLinearGradientElement>()
+  private blurs = new Map<Element, number>()
   private textItems = new Map<HTMLElement, { line: TextLine; width: number; last: string }>()
   private resizeObserver: ResizeObserver | null = null
 
-  private textListeners = new Set<Listener<typeof this.textIdx>>()
+  private textListeners = new Set<Listener<TextState>>()
   private statusListeners = new Set<Listener<EngineStatus>>()
-  private status: EngineStatus = { playing: true, aspectTarget: 1, manualAspect: false, stateIndex: 0 }
+  private status: EngineStatus = { playing: true, stateIndex: 0 }
 
   // ── binding ──────────────────────────────────────────────────────────────
   bind = (name: string) => (el: Element | null) => {
     if (el) this.els.set(name, el)
     else this.els.delete(name)
-    this.invalidate()
+    this.sizeDirty = true
   }
   bindGradient = (el: SVGLinearGradientElement | null) => {
     if (!el) return
     this.gradients.add(el)
-    this.invalidate()
+    this.sizeDirty = true
     return () => {
       this.gradients.delete(el)
     }
   }
-  private blurs = new Map<Element, number>()
   bindBlur = (units: number) => (el: SVGFEGaussianBlurElement | null) => {
     if (!el) return
     this.blurs.set(el, units)
@@ -100,7 +102,7 @@ export class NavEngine {
     }
   }
 
-  onText(fn: Listener<typeof this.textIdx>) {
+  onText(fn: Listener<TextState>) {
     this.textListeners.add(fn)
     return () => void this.textListeners.delete(fn)
   }
@@ -118,9 +120,6 @@ export class NavEngine {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
     const applyMotion = () => {
       this.reducedMotion = mq.matches
-      this.arrow = Object.assign(new Spring(this.arrow.x, mq.matches ? 260 : ARROW_SPRING.stiffness, mq.matches ? 1 : ARROW_SPRING.dampingRatio), {
-        target: this.arrow.target,
-      })
     }
     applyMotion()
     mq.addEventListener('change', applyMotion)
@@ -139,8 +138,10 @@ export class NavEngine {
     window.addEventListener('resize', onResize)
     this.measure()
     void document.fonts?.ready.then(() => {
-      for (const [el, item] of this.textItems) item.width = el.offsetWidth
-      this.invalidate()
+      for (const [el, item] of this.textItems) {
+        item.width = el.offsetWidth
+        item.last = ''
+      }
     })
 
     this.last = performance.now()
@@ -160,22 +161,17 @@ export class NavEngine {
     }
   }
 
+  /** The widget has one fixed shape (iOS large widget); only its scale follows the viewport. */
   private measure() {
     const vw = window.innerWidth
     const vh = window.innerHeight
-    // The card keeps its height in both compositions; size it so the 4:3
-    // layout always fits beside the controls.
-    const S = Math.max(200, Math.min(G.base, (vw - 40) / LANDSCAPE, vh - 190))
-    this.size = { S, u: S / G.base }
-    document.documentElement.style.setProperty('--u', `${this.size.u}px`)
-    for (const [el, units] of this.blurs) el.setAttribute('stdDeviation', (units * this.size.u).toFixed(2))
-    this.invalidate()
-  }
-
-  private invalidate() {
-    this.shown.width = NaN
-    this.shown.theta = NaN
-    for (const item of this.textItems.values()) item.last = ''
+    const ratio = WIDGET.heightPt / WIDGET.widthPt
+    const W = Math.max(220, Math.min(WIDGET.maxWidth, vw - 40, (vh - 150) / ratio))
+    const u = W / WIDGET.base
+    this.size = { W, H: W * ratio, u }
+    document.documentElement.style.setProperty('--u', `${u}px`)
+    for (const [el, units] of this.blurs) el.setAttribute('stdDeviation', (units * u).toFixed(2))
+    this.sizeDirty = true
   }
 
   // ── controls ─────────────────────────────────────────────────────────────
@@ -184,67 +180,55 @@ export class NavEngine {
     this.pushStatus()
   }
   restart() {
-    this.captureBlend()
-    this.time = 0
-    this.manualAspect = null
+    this.jump(DRIVE.start)
     this.playing = true
-    this.arrowFree = true
     this.pushStatus()
   }
-  /** Jump to the transition into the next / previous state. */
+  /** Jump to the start of the next / previous instruction. */
   stepState(dir: 1 | -1) {
     const n = NAV_STATES.length
-    const current = this.timeline.stateAt(this.time)
-    const target = (current + dir + n) % n
-    this.captureBlend()
-    this.time = this.timeline.transitionStart[target]
-    this.arrowFree = true
-    this.pushStatus()
+    const target = (this.state + dir + n) % n
+    const period = this.route.period
+    let base = Math.floor(this.s / period) * period
+    if (dir === 1 && target === 0) base += period
+    if (dir === -1 && target === 2 && this.state === 0) base -= period
+    this.jump(base + this.route.stateStart(target))
   }
-  /** Debug/testing: jump the timeline to an absolute time (seconds). */
-  seek(time: number, { pause = false, instant = false } = {}) {
-    if (!instant) this.captureBlend()
-    this.time = time
-    if (instant) {
-      this.seekBlend = null
-      this.arrow.set(NAV_STATES[this.timeline.sample(time).arrowIndex].turn)
-    }
+  /** Debug/testing: put the vehicle at route position s. */
+  seek(s: number, { pause = false } = {}) {
+    this.jump(s, false)
     if (pause) this.playing = false
-    this.arrowFree = true
     this.pushStatus()
   }
-  get currentTime() {
-    return this.time
+  get position() {
+    return this.s
   }
-  setAspect(target: number) {
-    const current = this.currentAspect()
-    this.manualAspect = { from: current, to: target, start: this.clock, duration: this.reducedMotion ? 0.25 : UI_TIMING.manualAspect }
-    this.pushStatus()
+  get period() {
+    return this.route.period
   }
 
-  private captureBlend() {
-    this.seekBlend = { road: this.shown.turn || 0, aspect: this.currentAspect(), start: this.clock }
+  private jump(s: number, fade = true) {
+    this.s = s
+    this.state = this.route.stateAt(s)
+    this.pending = null
+    this.setText({ distance: this.state, street: this.state, direction: this.state })
+    this.arrowIdx = this.state
+    this.arrow.set(NAV_STATES[this.state].turn)
+    this.lastCamHeading = NaN
+    const road = this.els.get('road') as HTMLElement | undefined
+    if (fade && road?.animate) road.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 450, easing: 'ease-out' })
   }
 
-  private currentAspect() {
-    return Number.isFinite(this.shown.aspect) ? this.shown.aspect : 1
+  private setText(next: TextState) {
+    const t = this.textIdx
+    if (t.distance === next.distance && t.street === next.street && t.direction === next.direction) return
+    this.textIdx = next
+    for (const fn of this.textListeners) fn(next)
   }
 
   private pushStatus() {
-    const s = this.timeline.sample(this.time)
-    const next: EngineStatus = {
-      playing: this.playing,
-      aspectTarget: this.manualAspect ? this.manualAspect.to : NAV_STATES[this.timeline.stateAt(this.time)].aspect,
-      manualAspect: !!this.manualAspect,
-      stateIndex: s.distanceIndex,
-    }
-    const prev = this.status
-    if (
-      prev.playing !== next.playing ||
-      prev.aspectTarget !== next.aspectTarget ||
-      prev.manualAspect !== next.manualAspect ||
-      prev.stateIndex !== next.stateIndex
-    ) {
+    const next: EngineStatus = { playing: this.playing, stateIndex: this.state }
+    if (next.playing !== this.status.playing || next.stateIndex !== this.status.stateIndex) {
       this.status = next
       for (const fn of this.statusListeners) fn(next)
     }
@@ -252,228 +236,306 @@ export class NavEngine {
 
   // ── frame ────────────────────────────────────────────────────────────────
   private tick(dt: number) {
-    this.clock += dt
+    const dtPlay = this.playing ? dt : 0
     if (this.playing) {
+      // Slow into turns, ease back to cruising speed after them.
+      const k = smoothstep(this.route.distanceToTurn(this.s) / DRIVE.easeDistance)
+      this.s += (DRIVE.turnSpeed + (DRIVE.speed - DRIVE.turnSpeed) * k) * dt
       this.time += dt
-      if (!this.reducedMotion) {
-        this.motion += dt
-        this.travel += MOTION.speed * dt
+      if (!this.reducedMotion) this.motion += dt
+    }
+
+    // Instruction changes, staggered: number, label, street, then the arrow.
+    const st = this.route.stateAt(this.s)
+    if (st !== this.state) {
+      this.state = st
+      this.pending = { index: st, at: this.time, done: new Set() }
+    }
+    if (this.pending) {
+      const p = this.pending
+      const t = this.time - p.at
+      const next = { ...this.textIdx }
+      for (const key of Object.keys(DRIVE.stagger) as (keyof typeof DRIVE.stagger)[]) {
+        if (p.done.has(key) || t < DRIVE.stagger[key]) continue
+        p.done.add(key)
+        if (key === 'arrow') this.arrowIdx = p.index
+        else next[key] = p.index
       }
-    }
-    const sample = this.timeline.sample(this.time)
-
-    // Continuous values (with a short blend after seeks so nothing jumps).
-    let turn = sample.roadTurn
-    let aspect = sample.aspect
-    if (this.seekBlend) {
-      const k = (this.clock - this.seekBlend.start) / UI_TIMING.seekBlend
-      if (k >= 1) this.seekBlend = null
-      else {
-        const e = blendEase(k)
-        turn = lerp(this.seekBlend.road, turn, e)
-        aspect = lerp(this.seekBlend.aspect, aspect, e)
-      }
-    }
-    if (this.manualAspect) {
-      const m = this.manualAspect
-      const k = m.duration > 0 ? clamp((this.clock - m.start) / m.duration) : 1
-      aspect = lerp(m.from, m.to, aspectEase(k))
+      this.setText(next)
+      if (p.done.size === Object.keys(DRIVE.stagger).length) this.pending = null
     }
 
-    // Arrow spring: frozen while paused unless the user just seeked.
-    this.arrow.target = NAV_STATES[sample.arrowIndex].turn
-    if (this.playing || this.arrowFree) this.arrow.step(dt)
-    if (this.arrow.settled) this.arrowFree = false
-
-    // Discrete text changes → React.
-    if (sample.distanceIndex !== this.textIdx.distance || sample.streetIndex !== this.textIdx.street) {
-      this.textIdx = { distance: sample.distanceIndex, street: sample.streetIndex }
-      for (const fn of this.textListeners) fn(this.textIdx)
-    }
+    this.arrow.target = NAV_STATES[this.arrowIdx].turn
+    this.arrow.step(this.reducedMotion ? 1 : dtPlay)
     this.pushStatus()
-    this.render(turn, aspect, dt)
+    this.render(dt, dtPlay)
   }
 
-  private render(turn: number, aspect: number, dt: number) {
-    const { S, u } = this.size
-    const W = S * aspect
-    const shown = this.shown
-    const sizeChanged = !(Math.abs(W - shown.width) <= 0.01) || u !== shown.u
-
-    if (sizeChanged) {
+  private render(dt: number, dtPlay: number) {
+    const { W, H, u } = this.size
+    if (this.sizeDirty) {
       const card = this.els.get('card') as HTMLElement | undefined
       if (card) {
         card.style.width = `${W.toFixed(2)}px`
-        card.style.height = `${S.toFixed(2)}px`
+        card.style.height = `${H.toFixed(2)}px`
       }
-    }
-
-    // Camera: a barely perceptible lateral sway plus a drift towards the turn.
-    const TAU = Math.PI * 2
-    const cam = MOTION.camera
-    const camX = (this.reducedMotion ? 0 : cam.sway * Math.sin((TAU * this.motion) / cam.swayPeriod)) + cam.turnDrift * turn
-    this.camera.update({ width: W, height: S, u, turn, camX })
-
-    // Blurred layers are expensive to re-rasterise, so they are rebuilt only
-    // when the road shape or size changes; camera sway moves them as a
-    // compositor-only translate instead.
-    const turnChanged = !(Math.abs(turn - shown.turn) <= 1e-4)
-    if (sizeChanged || turnChanged) this.drawBlurredLayers(u, camX)
-
-    // Sharp, moving layers are rebuilt whenever anything moved.
-    const key = `${W.toFixed(2)}|${u}|${turn.toFixed(5)}|${camX.toFixed(5)}|${this.travel.toFixed(4)}|${this.motion.toFixed(3)}`
-    if (key !== this.dynamicKey) {
-      this.dynamicKey = key
-      this.drawDynamicLayers(u, camX)
-    }
-    this.placeMarker(u, dt)
-
-    // Arrow morph.
-    const theta = (this.arrow.x * Math.PI) / 2
-    if (!(Math.abs(theta - shown.theta) <= 1e-4)) {
-      const g = arrowGeometry(theta)
-      this.els.get('arrowStem')?.setAttribute('d', g.stem)
-      this.els.get('arrowHead')?.setAttribute('d', g.head)
-      const grad = this.els.get('arrowGradient')
-      if (grad) {
-        grad.setAttribute('x1', String(g.gradient.x1))
-        grad.setAttribute('y1', String(g.gradient.y1))
-        grad.setAttribute('x2', String(g.gradient.x2))
-        grad.setAttribute('y2', String(g.gradient.y2))
+      const y1 = depthToY(G.dFar, u).toFixed(2)
+      const y2 = depthToY(G.dNear, u).toFixed(2)
+      for (const g of this.gradients) {
+        g.setAttribute('y1', y1)
+        g.setAttribute('y2', y2)
       }
-      shown.theta = theta
+      for (const item of this.textItems.values()) item.last = ''
+      this.lastBlurred = { glow: '', spill: '' }
     }
 
-    // Header text: centred in the square, left-aligned next to the arrow in 4:3.
-    const p = clamp((aspect - 1) / (LANDSCAPE - 1))
-    const right = W - G.textRightMargin * u
-    for (const [el, item] of this.textItems) {
-      const w = item.width
-      const centred = Math.max(W / 2 + G.textCenterOffset * u - w / 2, G.textMinLeft * u)
-      const x = lerp(centred, G.textLeftLandscape * u, p)
-      const fit = Math.min(1, (right - x) / Math.max(1, w))
-      const css = `translate3d(${x.toFixed(2)}px,0,0) scale(${fit.toFixed(4)})`
-      if (css !== item.last) {
-        el.style.transform = css
-        item.last = css
-      }
+    // ── chase camera ──
+    // The camera looks along a chord through the vehicle — from a point behind
+    // it to a point ahead — so it starts rotating into a turn just before the
+    // vehicle does and settles just after, like a real navigation camera.
+    const L = DRIVE.cameraLag
+    const v = this.route.pose(this.s)
+    const back = this.route.pose(this.s - DRIVE.cameraChord.behind).p
+    const front = this.route.pose(this.s + DRIVE.cameraChord.ahead).p
+    let fx = front[0] - back[0]
+    let fy = front[1] - back[1]
+    const fl = Math.hypot(fx, fy) || 1
+    fx /= fl
+    fy /= fl
+    const camHeading = Math.atan2(fx, fy)
+    const camPos: Vec = [v.p[0] - fx * L, v.p[1] - fy * L]
+    const sway = this.reducedMotion ? 0 : MOTION.camera.sway * Math.sin((TAU * this.motion) / MOTION.camera.swayPeriod)
+
+    if (dtPlay > 0 && Number.isFinite(this.lastCamHeading)) {
+      let dh = camHeading - this.lastCamHeading
+      dh = Math.atan2(Math.sin(dh), Math.cos(dh))
+      const rate = dh / dtPlay
+      this.yawRate += (rate - this.yawRate) * Math.min(1, dtPlay * 3)
+    } else if (!Number.isFinite(this.lastCamHeading)) this.yawRate = 0
+    this.lastCamHeading = camHeading
+
+    const set = (name: string, d: string) => {
+      const el = this.els.get(name)
+      if (el && el.getAttribute('d') !== d) el.setAttribute('d', d)
     }
-
-    shown.width = W
-    shown.u = u
-    shown.turn = turn
-    shown.aspect = aspect
-  }
-
-  /** Soft layers (blurred via CSS): glow, spill, diffuse rays, light pool. */
-  private drawBlurredLayers(u: number, camX: number) {
     const cam = this.camera
-    const set = (name: string, d: string) => this.els.get(name)?.setAttribute('d', d)
-    set('routeSpill', cam.ribbon(G.routeX, G.spillWidth, G.dFar, G.dRouteEnd + 40))
-    set('routeGlow', cam.ribbon(G.routeX, G.glowWidth, G.dFar, G.dRouteEnd + 10))
-    set('raysDiffuse', MOTION.rays.map(([a, w]) => cam.ribbon(a, w, 175, G.dNear, 24)).join(''))
-    const dPool = G.marker.baseY - G.horizonY - 16
-    set('markerPool', cam.groundEllipse(G.focal / dPool, G.routeX, 0.22, 0.12))
-    const [px, py] = cam.routePoint(G.marker.baseY - G.horizonY)
-    this.built = { camX, poolX: px, poolY: py }
+    const s = this.s
+    const R = this.route
 
-    // Depth-keyed gradients share one mapping: y1 = dFar, y2 = dNear.
-    const y1 = depthToY(G.dFar, u).toFixed(2)
-    const y2 = depthToY(G.dNear, u).toFixed(2)
-    for (const g of this.gradients) {
-      g.setAttribute('y1', y1)
-      g.setAttribute('y2', y2)
+    // ── blurred layers: drawn without sway (sway applied as a cheap translate) ──
+    cam.set(camPos, camHeading, 0, W, u)
+    const glow = cam.ribbon(R.sample(s - 0.1, s + 5.2, 0.1), G.glowWidth)
+    if (glow !== this.lastBlurred.glow) {
+      set('routeGlow', glow)
+      this.lastBlurred.glow = glow
     }
-  }
+    const spill = cam.ribbon(R.sample(s - 0.4, s + 5.2, 0.12), G.spillWidth)
+    if (spill !== this.lastBlurred.spill) {
+      set('routeSpill', spill)
+      this.lastBlurred.spill = spill
+    }
+    if (this.sizeDirty) {
+      set('markerPool', cam.groundEllipse(0, L - 0.05, 0.22, 0.12))
+      set('raysDiffuse', this.rayFan(W, u))
+    }
 
-  /** Crisp layers rebuilt every moving frame: lanes, glints, route, pulses, tail. */
-  private drawDynamicLayers(u: number, camX: number) {
-    const cam = this.camera
-    const set = (name: string, d: string) => this.els.get(name)?.setAttribute('d', d)
-    const M = MOTION
+    // ── sharp layers, exact projection ──
+    cam.set(camPos, camHeading, sway, W, u)
+    this.drawCity(camPos)
+    set('routeCore', cam.ribbon(R.sample(s - 0.03, s + 5.2, 0.1), G.routeWidth))
+    set('routeHighlight', cam.ribbon(R.sample(s + 0.05, s + 4.2, 0.1), 0.026))
+    set('routeTail', cam.ribbon(R.sample(s - 1.6, s + 0.03, 0.1), G.tailWidth))
+    set('routeTailEdges', this.tailEdges(s))
+    const pu = DRIVE.pulses
+    let pulses = ''
+    const base = -pu.speed * this.motion
+    const first = Math.ceil((s + 0.05 - base) / pu.period)
+    for (let k = first; ; k++) {
+      const p0 = base + k * pu.period
+      if (p0 > s + pu.ahead) break
+      pulses += cam.ribbon(R.sample(p0, p0 + pu.length, 0.06), pu.width)
+    }
+    set('routeShimmer', pulses)
 
-    set('lanes', G.lanes.map((a) => cam.ribbon(a, G.laneWidth, 228, G.dNear, 28)).join(''))
-    const gl = M.glints
-    set(
-      'laneGlints',
-      gl.lanes.map((a, i) => cam.segments(a, G.laneWidth, gl.period, gl.length, this.travel + i * 0.29, gl.zMin, gl.zMax)).join(''),
-    )
-    set('raysSharp', M.highlights.map((a) => cam.ribbon(a, M.highlightWidth, 250, G.dNear, 24)).join(''))
-
-    set('routeCore', cam.ribbon(G.routeX, G.routeWidth, G.dFar, G.dRouteEnd))
-    set('routeHighlight', cam.ribbon(G.routeX, 0.026, 205, G.dRouteEnd, 28))
-    const pu = M.pulses
-    set('routeShimmer', cam.segments(G.routeX, pu.width, pu.period, pu.length, this.travel, pu.zMin, pu.zMax, 6))
-    set('routeTail', cam.ribbon(G.routeX, G.tailWidth, G.dTailStart, G.dNear, 6))
-    set(
-      'routeTailEdges',
-      cam.line(G.routeX - G.tailWidth / 2, G.dTailStart, G.dNear) + cam.line(G.routeX + G.tailWidth / 2, G.dTailStart, G.dNear),
-    )
-
-    // Parallax for the blurred layers: shift them by how far the camera moved
-    // since they were drawn, scaled by each layer's typical depth.
-    const dc = this.built.camX - camX
-    const shift = (name: string, depth: number) => {
+    const px = (-sway * 360 * u).toFixed(2)
+    for (const name of ['layerSpill', 'layerGlow']) {
       const el = this.els.get(name) as HTMLElement | undefined
-      // Quarter-pixel steps: invisible on soft layers, and fewer layer updates.
-      const css = `translate3d(${(Math.round(dc * depth * u * 4) / 4).toFixed(2)}px,0,0)`
+      const css = `translate3d(${px}px,0,0)`
       if (el && el.style.transform !== css) el.style.transform = css
     }
-    shift('layerSpill', 360)
-    shift('layerGlow', 330)
-    shift('layerRays', 400)
-
+    const rays = this.els.get('layerRays') as HTMLElement | undefined
+    if (rays) {
+      const rot = clamp(-this.yawRate * MOTION.rayTurnFactor, -10, 10)
+      rays.style.transformOrigin = `${cam.vanishX.toFixed(1)}px ${depthToY(0, u).toFixed(1)}px`
+      rays.style.transform = `translate3d(${(-sway * 420 * u).toFixed(2)}px,0,0) rotate(${rot.toFixed(3)}deg)`
+    }
     const haze = this.els.get('haze') as HTMLElement | undefined
-    if (haze) haze.style.transform = `translate3d(${(cam.vanishX - camX * 160 * u).toFixed(2)}px,0,0)`
+    if (haze) haze.style.transform = `translate3d(${(cam.vanishX - sway * 160 * u - this.yawRate * 40 * u).toFixed(2)}px,0,0)`
+
+    this.placeMarker(u, dt, camHeading, sway)
+    this.placeHeader(W, u)
+    this.renderArrow()
+    this.sizeDirty = false
+  }
+
+  /** Kerbs, building lines and block fills of the grid cells around the camera. */
+  private drawCity(camPos: Vec) {
+    const cam = this.camera
+    const ci = Math.floor(camPos[0] / CITY.cellX)
+    const cj = Math.floor(camPos[1] / CITY.cellY)
+    let kerbs = ''
+    let buildings = ''
+    let fills = ''
+    for (let i = ci - 2; i <= ci + 2; i++) {
+      for (let j = cj - 2; j <= cj + 2; j++) {
+        const ox = i * CITY.cellX
+        const oy = j * CITY.cellY
+        for (const b of this.blocks) {
+          const bounds = [b.bounds[0] + ox, b.bounds[1] + oy, b.bounds[2] + ox, b.bounds[3] + oy] as const
+          if (!cam.visible(bounds)) continue
+          const move = (pts: Vec[]) => pts.map((p) => [p[0] + ox, p[1] + oy] as Vec)
+          kerbs += cam.line(move(b.kerb), CITY.lineWidth, true)
+          if (b.building) {
+            const bl = move(b.building)
+            buildings += cam.line(bl, CITY.lineWidth * 0.9, true)
+            fills += cam.fill(bl)
+          }
+        }
+      }
+    }
+    const set = (name: string, d: string) => this.els.get(name)?.setAttribute('d', d)
+    set('kerbs', kerbs)
+    set('buildingLines', buildings)
+    set('blockFill', fills)
+  }
+
+  private tailEdges(s: number) {
+    const pts = this.route.sample(s - 1.6, s - 0.02, 0.2)
+    const half = G.tailWidth / 2
+    const side = (sign: number) =>
+      pts.map((p, i) => {
+        const a = pts[Math.max(0, i - 1)]
+        const b = pts[Math.min(pts.length - 1, i + 1)]
+        const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+        return [p[0] + sign * ((b[1] - a[1]) / l) * half, p[1] - sign * ((b[0] - a[0]) / l) * half] as Vec
+      })
+    return this.camera.line(side(1), 0.008) + this.camera.line(side(-1), 0.008)
+  }
+
+  /** Soft reflective rays fanning from the vanishing point (screen space). */
+  private rayFan(W: number, u: number) {
+    const vx = W / 2 + G.vanishX * u
+    const vy = depthToY(0, u)
+    const reach = 900 * u
+    const rays: [number, number][] = [
+      [-62, 7],
+      [-40, 5],
+      [-23, 3.2],
+      [23, 3.2],
+      [40, 5],
+      [62, 7],
+    ]
+    return rays
+      .map(([deg, spread]) => {
+        const a1 = ((deg - spread) * Math.PI) / 180
+        const a2 = ((deg + spread) * Math.PI) / 180
+        const p = (a: number) => `${(vx + Math.sin(a) * reach).toFixed(1)} ${(vy + Math.cos(a) * reach).toFixed(1)}`
+        return `M${vx.toFixed(1)} ${vy.toFixed(1)}L${p(a1)}L${p(a2)}Z`
+      })
+      .join('')
   }
 
   /**
-   * The marker is the vehicle: it rides on the route at its ground position,
-   * floats a few units above the road, surges gently forward and back (its
-   * size follows the perspective), and turns towards the curve ahead.
+   * The marker is the vehicle: it sits on the route at its ground position,
+   * floats very slightly, surges gently, and turns with the road — its
+   * orientation is the vehicle's heading relative to the camera.
    */
-  private placeMarker(u: number, dt: number) {
+  private placeMarker(u: number, dt: number, camHeading: number, sway: number) {
     const marker = this.els.get('marker') as HTMLElement | undefined
     if (!marker) return
     const M = MOTION.marker
-    const TAU = Math.PI * 2
     const still = this.reducedMotion
-    const d0 = G.marker.baseY - G.horizonY
+    const L = DRIVE.cameraLag
     const surge = still ? 0 : M.surge * Math.sin((TAU * this.motion) / M.surgePeriod + 0.8)
-    const d = d0 * (1 + surge)
-    const [bx, by] = this.camera.routePoint(d)
+    const Z = L * (1 - surge)
+    const [bx, by] = this.camera.project([0, Z])
     const liftNorm = still ? 0 : 0.5 - 0.5 * Math.cos((TAU * this.motion) / M.liftPeriod)
     const lift = M.lift * liftNorm * u
-    const scale = d / d0
+    const scale = L / Z
 
-    // Orientation from the route a little way ahead.
-    const [ax, ay] = this.camera.routePoint(M.lookAheadD)
-    const raw = (Math.atan2(ax - bx, by - ay) * 180) / Math.PI
-    this.heading.target = clamp(raw * M.headingFactor, -M.maxHeading, M.maxHeading)
-    if (this.playing || this.arrowFree || !Number.isFinite(this.shown.width)) this.heading.step(dt)
+    const ahead = this.route.pose(this.s + M.lookAhead).h
+    let rel = ahead - camHeading
+    rel = Math.atan2(Math.sin(rel), Math.cos(rel))
+    this.heading.target = clamp(((rel * 180) / Math.PI) * M.headingFactor, -M.maxHeading, M.maxHeading)
+    this.heading.step(this.playing ? dt : 0)
     const h = this.heading.x
 
     const w = G.marker.width * u
     const hgt = G.marker.height * u
     marker.style.transform =
       `translate3d(${(bx - w / 2).toFixed(2)}px,${(by - hgt - lift).toFixed(2)}px,0) ` +
-      `perspective(${(600 * u).toFixed(0)}px) rotateY(${(h * M.yaw).toFixed(3)}deg) rotate(${h.toFixed(3)}deg) scale(${scale.toFixed(4)})`
+      `perspective(${(600 * u).toFixed(0)}px) rotateX(${M.tilt}deg) rotateY(${(h * M.yaw).toFixed(3)}deg) rotate(${h.toFixed(3)}deg) scale(${scale.toFixed(4)})`
 
-    // Light pool on the road under the marker: follows it, brightest when the
-    // marker sits lowest, so it always reads as touching the road.
     const pool = this.els.get('layerPool') as HTMLElement | undefined
     if (pool) {
-      pool.style.transform = `translate3d(${(bx - this.built.poolX).toFixed(2)}px,${(by - this.built.poolY).toFixed(2)}px,0)`
-      pool.style.opacity = (0.22 - 0.07 * liftNorm).toFixed(3)
+      const [, py0] = this.camera.project([0, L])
+      pool.style.transform = `translate3d(${(-sway * 438 * u).toFixed(2)}px,${(by - py0).toFixed(2)}px,0)`
+      pool.style.opacity = (0.24 - 0.07 * liftNorm).toFixed(3)
     }
 
     // Each route pulse arriving under the marker briefly lifts its halo.
     const halo = this.els.get('markerHalo') as HTMLElement | undefined
     if (halo) {
-      const pu = MOTION.pulses
-      const phase = ((((this.travel - 1.32) % pu.period) + pu.period) % pu.period) / pu.period
-      const bump = still ? 0 : Math.exp(-((phase - 0.5) ** 2) / 0.012)
+      const pu = DRIVE.pulses
+      const rel = (((this.s + pu.speed * this.motion) % pu.period) + pu.period) % pu.period
+      const bump = still ? 0 : Math.exp(-((rel / pu.period - 0.15) ** 2) / 0.01)
       halo.style.opacity = (0.3 + 0.12 * bump).toFixed(3)
     }
+  }
+
+  /** Header: distance and street left-aligned; the direction label right-aligned in its pill. */
+  private placeHeader(W: number, u: number) {
+    const H = G.header
+    const panelRight = W - H.inset * u
+    const pillRight = panelRight - H.padding * u
+    let pillWidth = 0
+    let newestDirection: HTMLElement | null = null
+    for (const [el, item] of this.textItems) if (item.line === 'direction') newestDirection = el
+    if (newestDirection) pillWidth = (this.textItems.get(newestDirection)?.width ?? 0) + 2 * H.pill.padX * u
+    const pill = this.els.get('pill') as HTMLElement | undefined
+    if (pill && pillWidth > 0) {
+      const css = `${pillWidth.toFixed(2)}px`
+      if (pill.style.width !== css) pill.style.width = css
+    }
+    const left = H.textLeft * u
+    for (const [el, item] of this.textItems) {
+      let x = left
+      let limit = panelRight - H.padding * u
+      if (item.line === 'direction') x = pillRight - H.pill.padX * u - item.width
+      if (item.line === 'distance') limit = pillRight - pillWidth - 12 * u
+      const fit = item.line === 'direction' ? 1 : Math.min(1, (limit - x) / Math.max(1, item.width))
+      const css = `translate3d(${x.toFixed(2)}px,0,0) scale(${fit.toFixed(4)})`
+      if (css !== item.last) {
+        el.style.transform = css
+        item.last = css
+      }
+    }
+  }
+
+  private lastTheta = NaN
+  private renderArrow() {
+    const theta = (this.arrow.x * Math.PI) / 2
+    if (Math.abs(theta - this.lastTheta) <= 1e-4) return
+    const g = arrowGeometry(theta)
+    this.els.get('arrowStem')?.setAttribute('d', g.stem)
+    this.els.get('arrowHead')?.setAttribute('d', g.head)
+    const grad = this.els.get('arrowGradient')
+    if (grad) {
+      grad.setAttribute('x1', String(g.gradient.x1))
+      grad.setAttribute('y1', String(g.gradient.y1))
+      grad.setAttribute('x2', String(g.gradient.x2))
+      grad.setAttribute('y2', String(g.gradient.y2))
+    }
+    this.lastTheta = theta
   }
 }

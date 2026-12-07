@@ -1,9 +1,10 @@
 # Navigation Widget
 
 An Apple-inspired, animated 3D turn-by-turn navigation widget built with
-React, TypeScript, SVG and CSS. It runs an automated three-step demo
-(right turn → continue straight → left turn) that loops, and morphs between
-a 1:1 and a 4:3 composition.
+React, TypeScript, SVG and CSS. It's sized as an iOS Home Screen large widget
+(364 × 382 pt). A vehicle drives a looping route through a small street grid:
+it approaches and takes a right turn, continues straight, then takes a left
+turn, and the instruction header updates along the way.
 
 ## Run locally
 
@@ -24,10 +25,8 @@ The controls sit outside the widget so the widget's design stays untouched.
 | --- | --- |
 | Play / Pause | `Space` |
 | Restart demo | `R` |
-| 1:1 ↔ 4:3 switch | `A` |
 | Previous / next instruction | `←` / `→` |
 
-The manual aspect switch locks the ratio until you restart the demo.
 Add `?debug` to the URL to expose the engine as `window.__nav` for testing.
 
 ## Deploy to GitHub Pages
@@ -56,67 +55,55 @@ If you ever need an absolute base path, build with
 
 ```
 src/
-  config/navigation.ts      states, choreography, easing, springs, geometry
+  config/navigation.ts      instructions, widget size, street grid, driving, motion, geometry
   engine/
     NavEngine.ts            single requestAnimationFrame loop; writes to DOM/SVG
-    timeline.ts             deterministic loop timeline (pure function of time)
-    geometry.ts             ground-plane perspective camera, arrow + marker shapes
+    route.ts                the route (straights + turn arcs) and the city blocks
+    geometry.ts             chase camera + perspective projection, arrow and marker shapes
     easing.ts               cubic-bezier easing and a damped spring
   components/
-    NavigationWidget        card container
-    NavigationHeader        arrow + distance + street
+    NavigationWidget        fixed-size widget container
+    NavigationHeader        instruction panel: arrow, direction label, distance, street
     DirectionIndicator      morphing turn arrow (one glyph, bend angle animated)
     DistanceDisplay         distance with blur-to-sharp transition (BlurText)
-    RoadVisualization       perspective lane markings
-    GlowingRoute            layered orange route: spill, glow, core, shimmer, tail
-    NavigationMarker        luminous rounded-triangle marker
-    DemoControls            play/pause, restart, aspect switch
+    RoadVisualization       street environment: blocks, kerbs, building lines, reflections
+    GlowingRoute            layered orange route: spill, light pool, glow, core, pulses, tail
+    NavigationMarker        luminous navigation arrowhead
+    DemoControls            play/pause, restart
 ```
 
-- **Perspective road.** A small pinhole camera projects a ground plane into SVG
-  paths: `x = vanishX + X·F/Z`, `y = horizonY + F/Z`. Lanes and the route are
-  filled ribbons offset along the true normal of the road curve, so they taper
-  with distance and stay parallel through bends. Curvature is one number
-  (`-1` left … `1` right) that the timeline animates.
-- **Glow.** The route is drawn as four stacked layers. Each one is its own SVG,
-  so CSS `blur()` and the slow opacity "breathing" don't force each other to
-  repaint.
-- **Arrow.** One path, built from the turn angle θ and driven by a damped
-  spring, so the glyph bends from right to straight to left without swapping
-  icons.
-- **Text.** The outgoing value blurs and fades in place while the incoming one
-  resolves from blurred to sharp on the same baseline (`BlurText`).
-- **Aspect ratio.** The card keeps its height and animates its width. Content
-  is laid out in reference units (`--u` = card height / 452), so nothing
-  stretches. The header moves from centred (1:1) to left-aligned beside the
-  arrow (4:3), and the camera re-projects to show more lanes.
-- **Rendering.** React renders only when an instruction changes. Everything
-  continuous is written directly by the engine, which skips work when a value
-  hasn't changed.
-- **Continuous travel.** An odometer advances every frame. World-space light
-  glints ride along the lane lines and warm pulses run down the route into the
-  marker, so they grow and speed up as they approach, like real road
-  markings. A barely perceptible lateral camera sway, plus a drift toward the
-  turn, gives true parallax: near ground shifts more than far ground.
-- **Marker as the vehicle.** The marker sits on the route at its ground
-  position. It floats a few units above the road, surges gently forward and
-  back (its scale follows the perspective), and turns toward the curve ahead
-  with a soft spring and a slight 3D yaw. A warm light pool on the road beneath
-  it keeps it anchored, and the pool brightens as the marker settles lower.
-- **Reflective environment.** Soft grey rays lie on the ground in the same
-  perspective as the road and bend with it. Narrow silver highlights hug the
-  lane edges, and a slow haze drifts around the vanishing point. All of it is
-  neutral grey and kept well below the route's glow.
-- **Performance.** Blurred layers use SVG filters, so they're rasterised once
-  and then only moved or faded by the compositor. Only the crisp layers are
-  redrawn each frame.
-- **Reduced motion.** With `prefers-reduced-motion`, travel, float, sway,
-  breathing and the text blur are turned off, and text changes become plain fades.
+- **Street network.** The world is a repeating grid of city blocks. Each
+  block is a polygon with rounded kerb corners and an inset building line.
+  The kerbs sit at ±0.26 and the building lines at ±0.6, matching the two
+  pairs of lines in the original reference. The grid includes cross streets,
+  a T-junction, and a diagonal street that merges into the main road.
+- **Real turns.** The vehicle drives a route of straights and 90° arcs
+  through the junctions: north, right turn, east, left turn, and repeat. A
+  chase camera follows it, looking along a chord through the vehicle so it
+  rotates into each turn smoothly. Kerbs, side streets, glow and route all go
+  through the same projection (`x = vanishX + X·F/Z`, `y = horizonY + F/Z`),
+  so the whole environment turns together. The loop is seamless because the
+  grid repeats.
+- **Instructions follow the drive.** RIGHT is shown while approaching and
+  taking the right turn. STRAIGHT is shown after it, and LEFT as the next
+  junction comes up. The number, label, street and arrow update in a short
+  stagger.
+- **Marker as the vehicle.** The marker rides on the route, faces the road's
+  direction relative to the camera (so it leans into turns), floats very
+  slightly, and sits on a warm light pool that keeps it anchored to the road.
+- **Glow.** The route is drawn as a light spill, a soft glow, a bright core
+  and a centre highlight, with warm pulses travelling toward the marker.
+- **Performance.** Blurred layers use SVG filters, and they're only
+  re-rasterised when their projected shape actually changes (on straights it
+  doesn't). Camera sway on those layers is a compositor-only translate. React
+  renders only when an instruction changes.
+- **Reduced motion.** With `prefers-reduced-motion`, the float, sway, pulses,
+  breathing and text blur are turned off, and text changes become plain fades.
+  The drive itself continues, because it's the content of the demo.
 
 ### Tuning
 
-Everything lives in `src/config/navigation.ts`: the state content
-(`NAV_STATES`), hold durations (`DEMO.holds`), per-transition choreography
-(`DEMO.transitions`), easing curves, the arrow spring, the ambient motion
-(`MOTION`: speed, glints, pulses, camera sway, marker float and heading, rays),
-and all geometry measured from the reference.
+Everything lives in `src/config/navigation.ts`: the instruction content
+(`NAV_STATES`), widget size (`WIDGET`), the grid and turn radius (`CITY`),
+speeds, camera chase, the header stagger and pulses (`DRIVE`), the ambient
+motion (`MOTION`), and the geometry measured from the reference.

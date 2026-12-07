@@ -43,8 +43,8 @@ export function GlowingRoute() {
             <stop offset={o(190)} stopColor="#f2802e" stopOpacity="0" />
             <stop offset={o(250)} stopColor="#f2802e" stopOpacity="0.45" />
             <stop offset={o(300)} stopColor="#f58a33" stopOpacity="0.85" />
-            <stop offset={o(360)} stopColor="#ffbf58" stopOpacity="1" />
-            <stop offset={o(440)} stopColor="#ffd27a" stopOpacity="1" />
+            <stop offset={o(360)} stopColor="#ffb350" stopOpacity="0.92" />
+            <stop offset={o(440)} stopColor="#ffc56c" stopOpacity="0.85" />
           </linearGradient>
         </defs>
         <path ref={engine.bind('routeGlow')} fill="url(#route-glow)" filter="url(#blur-glow)" />

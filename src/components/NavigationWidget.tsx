@@ -11,8 +11,10 @@ export function NavigationWidget() {
 
   return (
     <div className={styles.card} ref={engine.bind('card')} role="img" aria-label="Turn-by-turn navigation widget">
-      <RoadVisualization />
-      <NavigationHeader distanceIndex={text.distance} streetIndex={text.street} />
+      <div className={styles.road} ref={engine.bind('road')}>
+        <RoadVisualization />
+      </div>
+      <NavigationHeader distanceIndex={text.distance} streetIndex={text.street} directionIndex={text.direction} />
     </div>
   )
 }

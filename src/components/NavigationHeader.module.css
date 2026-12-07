@@ -1,15 +1,66 @@
+/* All sizes in reference units (452 = widget width). */
 .header {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
 
-/* Baselines are placed at the reference positions (85 / 127 units). With
-   line-height 1, the alphabetic baseline sits ≈ 0.85em below the line top
-   for SF Pro, Helvetica and most system UI fonts. */
+/* Translucent instruction panel. Its corner radius is concentric with the
+   widget's (widget radius − inset), as in iOS. */
+.panel {
+  position: absolute;
+  left: calc(var(--u) * 14);
+  right: calc(var(--u) * 14);
+  top: calc(var(--u) * 14);
+  height: calc(var(--u) * 112);
+  border-radius: calc(var(--u) * 15);
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.02)),
+    rgb(22 22 24 / 0.72);
+  box-shadow:
+    inset 0 0 0 calc(var(--u) * 1) rgb(255 255 255 / 0.055),
+    inset 0 calc(var(--u) * 1) 0 rgb(255 255 255 / 0.05),
+    0 calc(var(--u) * 10) calc(var(--u) * 24) rgb(0 0 0 / 0.35);
+}
+
+/* The arrow glyph (designed in a 180 × 170 box) scaled into the panel so its
+   visible shape sits 18 units in from the panel edge, vertically centred. */
+.arrow {
+  position: absolute;
+  left: calc(var(--u) * (32 - 35 * 0.72));
+  top: calc(var(--u) * (34 - 44 * 0.72));
+  width: calc(var(--u) * 180);
+  height: calc(var(--u) * 170);
+  transform: scale(0.72);
+  transform-origin: 0 0;
+}
+
+.pill {
+  position: absolute;
+  right: calc(var(--u) * 32);
+  top: calc(var(--u) * 34);
+  height: calc(var(--u) * 26);
+  width: calc(var(--u) * 70);
+  border-radius: calc(var(--u) * 8);
+  background: rgb(255 255 255 / 0.08);
+  box-shadow: inset 0 0 0 calc(var(--u) * 1) rgb(255 255 255 / 0.06);
+  transition: width 0.5s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Baselines: line-height 1 puts the alphabetic baseline ≈ 0.85em below the top. */
+.direction {
+  top: calc(var(--u) * (52 - 14 * 0.85));
+  font-size: calc(var(--u) * 14);
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgb(235 235 245 / 0.72);
+}
+
 .distance {
-  top: calc(var(--u) * (85 - 47 * 0.85));
-  font-size: calc(var(--u) * 47);
+  top: calc(var(--u) * (65 - 44 * 0.85));
+  font-size: calc(var(--u) * 44);
   line-height: 1;
   font-weight: 700;
   letter-spacing: -0.012em;
@@ -18,12 +69,12 @@
 }
 
 .street {
-  top: calc(var(--u) * (127 - 34 * 0.85));
-  font-size: calc(var(--u) * 34);
+  top: calc(var(--u) * (101 - 27 * 0.85));
+  font-size: calc(var(--u) * 27);
   line-height: 1;
   font-weight: 700;
-  letter-spacing: -0.006em;
-  color: #414141;
+  letter-spacing: -0.004em;
+  color: #4a4a4c;
 }
 
 .srOnly {

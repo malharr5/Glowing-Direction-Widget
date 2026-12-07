@@ -3,7 +3,7 @@
   left: 0;
   top: 0;
   width: calc(var(--u) * 105);
-  height: calc(var(--u) * 78);
+  height: calc(var(--u) * 86);
   transform-origin: 50% 100%;
   will-change: transform;
 }

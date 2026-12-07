@@ -16,7 +16,7 @@ export default function App() {
   }, [engine])
   useEffect(() => engine.onStatus((s) => setPlaying(s.playing)), [engine])
 
-  // Keyboard testing: Space play/pause · R restart · A aspect · ←/→ step states.
+  // Keyboard testing: Space play/pause · R restart · ←/→ step instructions.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
@@ -29,10 +29,6 @@ export default function App() {
         case 'r':
         case 'R':
           engine.restart()
-          break
-        case 'a':
-        case 'A':
-          engine.setAspect(document.querySelector('[data-active="true"]')?.textContent === '1:1' ? 4 / 3 : 1)
           break
         case 'ArrowRight':
           engine.stepState(1)
@@ -53,7 +49,7 @@ export default function App() {
           <NavigationWidget />
         </div>
         <DemoControls />
-        <p className={styles.hint}>Space play/pause · R restart · A aspect · ← → step</p>
+        <p className={styles.hint}>Space play/pause · R restart · ← → step</p>
       </main>
     </EngineContext.Provider>
   )

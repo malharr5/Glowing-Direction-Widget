@@ -1,120 +1,157 @@
 import { GEOMETRY as G } from '../config/navigation'
+import type { Vec } from './route'
 
 type Pt = readonly [number, number]
+
 const f1 = (n: number) => Math.round(n * 10) / 10
 
-/** Viewport the road is projected into (all values in CSS px). */
-export interface RoadFrame {
-  width: number
-  height: number
-  u: number
-  /** -1 … 1, signed amount of bend (right positive). */
-  turn: number
-  /** Lateral camera position in ground units (subtle sway → real parallax). */
-  camX?: number
-}
 
 /**
- * Ground-plane perspective camera.
- * A point at lateral X and depth Z maps to:
- *   x = vanishX + X · F / Z,   y = horizonY + F / Z
- * The road centre line bends with X(Z) = c · max(0, Z − Zs)².
- * Offsets are applied along the true ground normal of that curve, so lanes stay
- * parallel and widths taper with distance exactly like painted road markings.
+ * Chase camera over the ground plane. World points are moved into camera
+ * space (X right, Z forward), clipped at the near plane, then projected:
+ *   x = vanishX + (X − sway) · F / Z,   y = horizonY + F / Z
+ * Everything — kerbs, route, glow — goes through the same projection, so the
+ * whole environment turns together when the vehicle turns.
  */
-export class RoadCamera {
+export class Camera {
+  private px = 0
+  private py = 0
+  private fx = 0
+  private fy = 1
+  private sway = 0
   private vx = 0
   private u = 1
-  private c = 0
-  private camX = 0
-  private zs = G.focal / G.curveStartD
 
-  update(frame: RoadFrame) {
-    this.u = frame.u
-    this.vx = frame.width / 2 + G.vanishX * frame.u
-    this.c = frame.turn * G.curveStrength
-    this.camX = frame.camX ?? 0
+  set(pos: Vec, heading: number, sway: number, width: number, u: number) {
+    this.px = pos[0]
+    this.py = pos[1]
+    this.fx = Math.sin(heading)
+    this.fy = Math.cos(heading)
+    this.sway = sway
+    this.u = u
+    this.vx = width / 2 + G.vanishX * u
   }
 
-  /** Vanishing-point x in px (for haze placement). */
   get vanishX() {
     return this.vx
   }
 
-  private project(X: number, Z: number): Pt {
-    const d = G.focal / Z
-    // Lateral camera offset moves near ground more than far ground: parallax.
-    return [this.vx + (X - this.camX) * d * this.u, (G.horizonY + d) * this.u]
+  /** World → camera space [X, Z]. */
+  toCam(p: Vec): Vec {
+    const dx = p[0] - this.px
+    const dy = p[1] - this.py
+    // right = (fy, −fx)
+    return [dx * this.fy - dy * this.fx, dx * this.fx + dy * this.fy]
   }
 
-  /** Point on the parallel curve at lateral offset `a`, at centre-line depth Z. */
-  private offsetPoint(Z: number, a: number): Pt {
-    const k = Math.max(0, Z - this.zs)
-    const Xc = this.c * k * k
-    const t = 2 * this.c * k // dX/dZ
-    const inv = 1 / Math.sqrt(1 + t * t)
-    return this.project(Xc + a * inv, Z - a * t * inv)
+  project(c: Vec): Vec {
+    const d = G.focal / c[1]
+    return [this.vx + (c[0] - this.sway) * d * this.u, (G.horizonY + d) * this.u]
   }
 
-  /** Closed ribbon between lateral offsets a−w/2 … a+w/2, from depth dFar to dNear. */
-  ribbon(a: number, w: number, dFar: number, dNear: number, samples = 36): string {
-    const left: string[] = []
-    const right: string[] = []
-    for (let i = 0; i <= samples; i++) {
-      // Sample evenly in screen depth so detail lands where it is visible.
-      const d = dFar + ((dNear - dFar) * i) / samples
-      const Z = G.focal / d
-      const l = this.offsetPoint(Z, a - w / 2)
-      const r = this.offsetPoint(Z, a + w / 2)
-      left.push(`${f1(l[0])} ${f1(l[1])}`)
-      right.push(`${f1(r[0])} ${f1(r[1])}`)
+  /** Clip a camera-space polygon to the near plane and project it. */
+  private polygon(cam: Vec[]): string {
+    const clipped = clipNear(cam)
+    if (clipped.length < 3) return ''
+    let out = ''
+    for (let i = 0; i < clipped.length; i++) {
+      const q = this.project(clipped[i])
+      out += `${i ? 'L' : 'M'}${f1(q[0])} ${f1(q[1])}`
     }
-    return `M${left.join('L')}L${right.reverse().join('L')}Z`
+    return out + 'Z'
   }
 
-  /** Open polyline along lateral offset `a` (used for the tail's orange edges). */
-  line(a: number, dFar: number, dNear: number, samples = 8): string {
-    const pts: string[] = []
-    for (let i = 0; i <= samples; i++) {
-      const d = dFar + ((dNear - dFar) * i) / samples
-      const p = this.offsetPoint(G.focal / d, a)
-      pts.push(`${f1(p[0])} ${f1(p[1])}`)
-    }
-    return `M${pts.join('L')}`
+  /** Is a world-space box (minx, miny, maxx, maxy) possibly in view? */
+  visible(b: readonly [number, number, number, number]): boolean {
+    const cs = [this.toCam([b[0], b[1]]), this.toCam([b[2], b[1]]), this.toCam([b[2], b[3]]), this.toCam([b[0], b[3]])]
+    if (cs.every((c) => c[1] < G.zNear) || cs.every((c) => c[1] > G.zFar)) return false
+    if (cs.every((c) => c[0] > 0.6 * Math.max(c[1], 0) + 0.4)) return false
+    if (cs.every((c) => c[0] < -0.6 * Math.max(c[1], 0) - 0.4)) return false
+    return true
+  }
+
+  /** Filled polygon from world points. */
+  fill(world: Vec[]): string {
+    return this.polygon(world.map((p) => this.toCam(p)))
   }
 
   /**
-   * Repeating world-space segments along lateral offset `a` (lane glints,
-   * route pulses). `travel` scrolls them towards the camera, so they grow
-   * and speed up as they approach, exactly like real road markings.
+   * A painted line of ground width w along a world polyline, as one quad per
+   * segment (consistently wound, so overlaps never cancel). Width tapers with
+   * distance exactly like a real road marking.
    */
-  segments(a: number, w: number, period: number, length: number, travel: number, zMin: number, zMax: number, samples = 4): string {
+  line(world: Vec[], w: number, closed = false): string {
+    const cam = world.map((p) => this.toCam(p))
+    const n = cam.length
     let out = ''
-    const phase = (((-travel % period) + period) % period)
-    for (let z = zMin - period + phase; z < zMax; z += period) {
-      const z1 = Math.max(z, zMin)
-      const z2 = Math.min(z + length, zMax)
-      if (z2 - z1 < 0.01) continue
-      out += this.ribbon(a, w, G.focal / z2, G.focal / z1, samples)
+    for (let i = 0; i < (closed ? n : n - 1); i++) {
+      const a = cam[i]
+      const b = cam[(i + 1) % n]
+      if (a[1] < G.zNear && b[1] < G.zNear) continue
+      if (a[1] > G.zFar && b[1] > G.zFar) continue
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+      if (len < 1e-5) continue
+      const nx = (-(b[1] - a[1]) / len) * (w / 2)
+      const nz = ((b[0] - a[0]) / len) * (w / 2)
+      // Extend each quad a hair along the segment so joints have no seams.
+      const ex = ((b[0] - a[0]) / len) * (w / 4)
+      const ez = ((b[1] - a[1]) / len) * (w / 4)
+      out += this.polygon([
+        [a[0] + nx - ex, a[1] + nz - ez],
+        [b[0] + nx + ex, b[1] + nz + ez],
+        [b[0] - nx + ex, b[1] - nz + ez],
+        [a[0] - nx - ex, a[1] - nz - ez],
+      ])
     }
     return out
   }
 
-  /** A circle on the ground plane (radii rx, rz in ground units), seen in perspective. */
-  groundEllipse(Z0: number, a: number, rx: number, rz: number, n = 28): string {
-    const pts: string[] = []
+  /** Continuous ribbon of width w centred on a world polyline (the route). */
+  ribbon(world: Vec[], w: number): string {
+    const n = world.length
+    if (n < 2) return ''
+    const left: Vec[] = []
+    const right: Vec[] = []
     for (let i = 0; i < n; i++) {
-      const t = (i / n) * Math.PI * 2
-      const p = this.offsetPoint(Z0 + Math.sin(t) * rz, a + Math.cos(t) * rx)
-      pts.push(`${f1(p[0])} ${f1(p[1])}`)
+      const a = world[Math.max(0, i - 1)]
+      const b = world[Math.min(n - 1, i + 1)]
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+      // Ground normal to the right of travel.
+      const rx = ((b[1] - a[1]) / len) * (w / 2)
+      const ry = (-(b[0] - a[0]) / len) * (w / 2)
+      left.push(this.toCam([world[i][0] - rx, world[i][1] - ry]))
+      right.push(this.toCam([world[i][0] + rx, world[i][1] + ry]))
     }
-    return `M${pts.join('L')}Z`
+    return this.polygon([...left, ...right.reverse()])
   }
 
-  /** Screen position of the route centre at screen depth d. */
-  routePoint(d: number): Pt {
-    return this.offsetPoint(G.focal / d, G.routeX)
+  /** Ellipse on the ground in camera space (centre X, Z; radii rx, rz). */
+  groundEllipse(X: number, Z: number, rx: number, rz: number, n = 28): string {
+    const pts: Vec[] = []
+    for (let i = 0; i < n; i++) {
+      const t = (i / n) * Math.PI * 2
+      pts.push([X + Math.cos(t) * rx, Z + Math.sin(t) * rz])
+    }
+    return this.polygon(pts)
   }
+}
+
+/** Sutherland–Hodgman clip against Z ≥ zNear (works for concave polygons too). */
+function clipNear(poly: Vec[]): Vec[] {
+  const out: Vec[] = []
+  const z = G.zNear
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i]
+    const b = poly[(i + 1) % poly.length]
+    const ina = a[1] >= z
+    const inb = b[1] >= z
+    if (ina) out.push(a)
+    if (ina !== inb) {
+      const t = (z - a[1]) / (b[1] - a[1])
+      out.push([a[0] + (b[0] - a[0]) * t, z])
+    }
+  }
+  return out
 }
 
 /** Screen y (px) of a given screen depth, for gradients. */
@@ -206,13 +243,25 @@ export function arrowGeometry(theta: number) {
   return { stem, head, gradient }
 }
 
-/** Marker: rounded triangle in a 105 × 78 box (reference units). */
-export const MARKER_PATH = roundedPolygon(
-  [
-    [52.5, -15],
-    [116, 80],
-    [-11, 80],
-  ],
-  [34, 22, 22],
-  0.66,
-)
+/**
+ * Marker: a navigation arrowhead — a prominent rounded tip, a broad body with
+ * gently convex sides, and an arched back edge (from the shape reference).
+ * 105 × 86 box, reference units; the rear corners sit on the bottom edge.
+ */
+export const MARKER_PATH = (() => {
+  const r = (n: number) => Math.round(n * 10) / 10
+  const P = (x: number, y: number) => `${r(x)} ${r(y)}`
+  return [
+    `M${P(42, 9)}`,
+    `C${P(47.5, -1.5)} ${P(57.5, -1.5)} ${P(63, 9)}`, // broad, rounded tip
+    `C${P(78, 34)} ${P(93, 56)} ${P(102, 70)}`, // right side
+    `C${P(109, 80)} ${P(105, 88)} ${P(95, 86.5)}`, // right rear corner
+    `C${P(80, 84)} ${P(66, 74)} ${P(52.5, 74)}`, // back edge, gently arched
+    `C${P(39, 74)} ${P(25, 84)} ${P(10, 86.5)}`,
+    `C${P(0, 88)} ${P(-4, 80)} ${P(3, 70)}`, // left rear corner
+    `C${P(12, 56)} ${P(27, 34)} ${P(42, 9)}Z`, // left side
+  ].join('')
+})()
+
+/** Covers the marker box; used with a clip for the soft side shading. */
+export const MARKER_FACET = `M-10 -10 L115 -10 L115 100 L-10 100 Z`
